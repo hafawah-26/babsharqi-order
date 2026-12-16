@@ -1,0 +1,73 @@
+name: deploy
+
+# Static site on Cloudflare Pages project "babsharqi-order".
+# - Pull request from a branch of this repo: deploys a preview and comments its link.
+# - Push to main: deploys to production after the owner approves the "production" environment.
+# The Cloudflare token lives only in the environments "preview" and "production",
+# both limited to the main branch, so a workflow on another branch cannot read it.
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**"]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths: ["site/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: false
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: 2b35f4879261b630f72851ef53a85a22
+  PROJECT: babsharqi-order
+  WRANGLER: wrangler@3.114.0
+
+jobs:
+  preview:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: preview
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # Only the PR's site/ folder is uploaded; no code from the PR runs here.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - name: Deploy preview
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          out=$(npx --yes $WRANGLER pages deploy pr/site --project-name "$PROJECT" --branch "pr-${{ github.event.pull_request.number }}" --commit-dirty=true 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          url=$(echo "$out" | grep -oE 'https://[a-z0-9.-]+\.pages\.dev' | tail -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Comment preview link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} \
+            --body "معاينة هذا التعديل: ${{ steps.deploy.outputs.url }} (لا تؤثّر على الموقع الحيّ)"
+
+  production:
+    if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://order.bab-sharqi.com
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy to production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes $WRANGLER pages deploy site --project-name "$PROJECT" --branch main --commit-hash "$GITHUB_SHA" --commit-dirty=true
